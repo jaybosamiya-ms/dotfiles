@@ -434,6 +434,20 @@ while :; do
     esac
 done
 
+# `git worktree prune` ignores gc.worktreePruneExpire and deletes metadata for
+# any worktree whose .git file it cannot see. Expose just those pointer files
+# (read-only, at their real paths) so host worktrees never look stale.
+if [[ -n "${GIT_COMMON_ABS:-}" ]]; then
+    for gitdir_file in "$GIT_COMMON_ABS"/worktrees/*/gitdir; do
+        [[ -f "$gitdir_file" ]] || continue
+        read -r wt_git < "$gitdir_file" || continue
+        [[ -f "$wt_git" ]] || continue
+        wt_git=$(realpath "$wt_git")
+        [[ "$wt_git" == "$REAL_PWD"/* ]] && continue
+        BWRAP_ARGS+=(--ro-bind "$wt_git" "$wt_git")
+    done
+fi
+
 if [[ -n "$WORKTREE_COMMON_DIR" ]] && ! $WORKTREE_MOUNTED && ! $HELP_REQUESTED; then
     echo "$PROG: warning: git worktree detected; consider \`$PROG --worktree\` or \`$PROG --worktree-rw\`" >&2
 fi
