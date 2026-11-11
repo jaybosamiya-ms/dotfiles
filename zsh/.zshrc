@@ -179,6 +179,22 @@ function c {
 
 alias less="less --chop-long-lines"
 
+# wget-like download: progress bar, server filename, follow redirects
+# (no --continue-at: curl refuses to combine it with --remote-header-name)
+dl() {
+    if [[ $1 == (-h|--help) ]]; then
+        echo "usage: dl <url>"
+        echo "Download <url> to the current directory using the server-provided filename,"
+        echo "following redirects."
+        return 0
+    fi
+    if (( $# != 1 )); then
+        echo "usage: dl <url>  (exactly one URL; see dl --help)" >&2
+        return 1
+    fi
+    curl --fail --progress-bar --location --remote-name --remote-header-name --remote-time --retry 5 "$1"
+}
+
 # Set up zoxide if it exists to make cd easier
 #
 # Install using `cargo install zoxide --locked`
