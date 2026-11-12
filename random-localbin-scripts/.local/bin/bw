@@ -448,6 +448,15 @@ if [[ -n "${GIT_COMMON_ABS:-}" ]]; then
     done
 fi
 
+if [[ -n "$WORKTREE_COMMON_DIR" ]] && ! $WORKTREE_MOUNTED && ! $HELP_REQUESTED \
+    && [[ -t 0 && -t 2 ]] && command -v fzf >/dev/null; then
+    case $(printf '%s\n' --worktree --worktree-rw none \
+        | fzf --height=~5 --reverse --prompt='git worktree detected; mount git dir: ' || true) in
+        --worktree)    BWRAP_ARGS+=(--ro-bind "$WORKTREE_COMMON_DIR" "$WORKTREE_COMMON_DIR"); WORKTREE_MOUNTED=true ;;
+        --worktree-rw) BWRAP_ARGS+=(--bind "$WORKTREE_COMMON_DIR" "$WORKTREE_COMMON_DIR"); WORKTREE_MOUNTED=true ;;
+    esac
+fi
+
 if [[ -n "$WORKTREE_COMMON_DIR" ]] && ! $WORKTREE_MOUNTED && ! $HELP_REQUESTED; then
     echo "$PROG: warning: git worktree detected; consider \`$PROG --worktree\` or \`$PROG --worktree-rw\`" >&2
 fi
