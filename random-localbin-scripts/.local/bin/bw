@@ -13,6 +13,7 @@ _$PROG() {
         '--ephemeral-sccache[keep sccache cache in tmpfs]' \\
         '*--mount-readonly[bind PATH read-only]:path:_files' \\
         '*--mount-rw[bind PATH read-write]:path:_files' \\
+        '*--env[set env var in sandbox]:K=V:' \\
         '(--worktree-rw)--worktree[mount main repo git dir read-only]' \\
         '(--worktree)--worktree-rw[mount main repo git dir read-write]' \\
         '(1 *)--run[run a command inside the sandbox]:*::command:_normal' \\
@@ -407,6 +408,25 @@ while :; do
             WORKTREE_MOUNTED=true
             shift
             ;;
+        --env|--env=*)
+            if [[ "$1" == --env=* ]]; then
+                ENV_KV=${1#--env=}
+                shift
+            elif [[ $# -lt 2 ]]; then
+                echo "$PROG: --env requires a K=V argument" >&2
+                exit 1
+            else
+                ENV_KV=$2
+                shift 2
+            fi
+            if [[ "$ENV_KV" != *=* || -z "${ENV_KV%%=*}" ]]; then
+                echo "$PROG: --env: expected K=V, got '$ENV_KV'" >&2
+                exit 1
+            fi
+            # Appended after the defaults, so user values override them.
+            BWRAP_ARGS+=(--setenv "${ENV_KV%%=*}" "${ENV_KV#*=}")
+            continue
+            ;;
         --mount-readonly=*|--mount-rw=*)
             OPT=${1%%=*}
             MOUNT_PATH=${1#*=}
@@ -463,7 +483,7 @@ fi
 
 if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
     cat >&2 <<EOF
-Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-sccache] [--mount-readonly PATH]... [--mount-rw PATH]... [--worktree|--worktree-rw] [SELECTION] [--run CMD [ARGS...]]
+Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-sccache] [--mount-readonly PATH]... [--mount-rw PATH]... [--env K=V]... [--worktree|--worktree-rw] [SELECTION] [--run CMD [ARGS...]]
 
   SELECTION             One of: shell, claude, pi, opencode.
                         Launches that target directly (skips the fzf picker).
@@ -471,6 +491,9 @@ Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-scca
                         inside the sandbox. May be given multiple times.
                         Must come before SELECTION/--run.
   --mount-rw PATH       Like --mount-readonly, but bind PATH read-write.
+  --env K=V             Set environment variable K to V inside the sandbox
+                        (overrides defaults). May be given multiple times.
+                        Must come before SELECTION/--run.
   --worktree            When inside a linked git worktree, equivalent to
                         --mount-readonly of the main repo's git dir.
   --worktree-rw         Like --worktree, but mount the git dir read-write
