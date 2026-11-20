@@ -12,6 +12,7 @@ _$PROG() {
         '--ephemeral-tmp[keep /tmp in tmpfs]' \\
         '--ephemeral-sccache[keep sccache cache in tmpfs]' \\
         '--no-cargo-redirect[leave CARGO_TARGET_DIR/CARGO_BUILD_BUILD_DIR unset]' \\
+        '--pwd[how to mount the project dir]:mode:(rw ro empty)' \\
         '*--mount-readonly[bind PATH read-only]:path:_files' \\
         '*--mount-rw[bind PATH read-write]:path:_files' \\
         '*--env[set env var in sandbox]:K=V:' \\
@@ -26,7 +27,35 @@ EOF
 fi
 
 # ---------------------------------------------------------------------------
-# Dangerous-directory guard
+# Pre-scan flags that affect setup (before the guard so it can see --pwd)
+# ---------------------------------------------------------------------------
+EPHEMERAL_CACHE=false
+EPHEMERAL_TMP=false
+EPHEMERAL_SCCACHE=false
+NO_CARGO_REDIRECT=false
+HELP_REQUESTED=false
+PWD_MODE=rw
+prev=""
+for arg in "$@"; do
+    if [[ "$prev" == --pwd ]]; then PWD_MODE=$arg; prev=""; continue; fi
+    case "$arg" in
+        --ephemeral-cache) EPHEMERAL_CACHE=true ;;
+        --ephemeral-tmp) EPHEMERAL_TMP=true ;;
+        --ephemeral-sccache) EPHEMERAL_SCCACHE=true ;;
+        --no-cargo-redirect) NO_CARGO_REDIRECT=true ;;
+        --pwd=*) PWD_MODE=${arg#--pwd=} ;;
+        -h|--help) HELP_REQUESTED=true; break ;;
+        shell|claude|pi|opencode|--run) break ;;
+    esac
+    prev=$arg
+done
+case "$PWD_MODE" in
+    rw|ro|empty) ;;
+    *) echo "$PROG: --pwd: expected rw, ro, or empty, got '$PWD_MODE'" >&2; exit 1 ;;
+esac
+
+# ---------------------------------------------------------------------------
+# Dangerous-directory guard (moot in empty mode: the host cwd isn't mounted)
 # ---------------------------------------------------------------------------
 REAL_PWD=$(realpath "$PWD")
 if [[ -z "$HOME" ]]; then
@@ -35,9 +64,16 @@ if [[ -z "$HOME" ]]; then
 fi
 REAL_HOME="$HOME"
 
-if [[ "$REAL_PWD" == "/" || "$REAL_PWD" == "/home" || "$REAL_PWD" == "$REAL_HOME" ]]; then
-    echo "$PROG: refusing to run from $REAL_PWD (use a project subdirectory)" >&2
+if [[ "$PWD_MODE" != empty ]] \
+    && [[ "$REAL_PWD" == "/" || "$REAL_PWD" == "/home" || "$REAL_PWD" == "$REAL_HOME" ]]; then
+    echo "$PROG: refusing to run from $REAL_PWD (use a project subdirectory, or --pwd empty)" >&2
     exit 1
+fi
+
+# Nothing from an empty session should land in a host cache keyed on the cwd.
+if [[ "$PWD_MODE" == empty ]]; then
+    EPHEMERAL_TMP=true
+    EPHEMERAL_CACHE=true
 fi
 
 # ---------------------------------------------------------------------------
@@ -84,22 +120,6 @@ NODE_VERSION="24.17.0"
 # ---------------------------------------------------------------------------
 # Project-keyed host cache for Cargo build artifacts
 # ---------------------------------------------------------------------------
-EPHEMERAL_CACHE=false
-EPHEMERAL_TMP=false
-EPHEMERAL_SCCACHE=false
-NO_CARGO_REDIRECT=false
-HELP_REQUESTED=false
-for arg in "$@"; do
-    case "$arg" in
-        --ephemeral-cache) EPHEMERAL_CACHE=true ;;
-        --ephemeral-tmp) EPHEMERAL_TMP=true ;;
-        --ephemeral-sccache) EPHEMERAL_SCCACHE=true ;;
-        --no-cargo-redirect) NO_CARGO_REDIRECT=true ;;
-        -h|--help) HELP_REQUESTED=true; break ;;
-        shell|claude|pi|opencode|--run) break ;;
-    esac
-done
-
 TMP_MOUNT_ARGS=(--tmpfs /tmp)
 CARGO_CACHE_MOUNT_ARGS=()
 SCCACHE_MOUNT_ARGS=(--tmpfs /home/sandbox/.cache/sccache)
@@ -171,6 +191,13 @@ if ! $NO_CARGO_REDIRECT; then
         --setenv CARGO_BUILD_BUILD_DIR /tmp/cargo-build
     )
 fi
+
+case "$PWD_MODE" in
+    rw)    PWD_MOUNT_ARGS=(--bind    "$REAL_PWD" "$REAL_PWD" --chdir "$REAL_PWD") ;;
+    ro)    PWD_MOUNT_ARGS=(--ro-bind "$REAL_PWD" "$REAL_PWD" --chdir "$REAL_PWD") ;;
+    # In-namespace tmpfs: vanishes with the sandbox, so `exec` needs no cleanup.
+    empty) PWD_MOUNT_ARGS=(--tmpfs /work --chdir /work) ;;
+esac
 
 # ---------------------------------------------------------------------------
 # Build bwrap argument array
@@ -351,9 +378,8 @@ BWRAP_ARGS=(
     --bind-try "$REAL_HOME/.cache/opencode"       /home/sandbox/.cache/opencode
     --bind-try "$REAL_HOME/.config/opencode"      /home/sandbox/.config/opencode
 
-    # --- project directory (rw, kept at real path) ---
-    --bind "$REAL_PWD" "$REAL_PWD"
-    --chdir "$REAL_PWD"
+    # --- project directory (see --pwd) ---
+    "${PWD_MOUNT_ARGS[@]}"
 
     # --- environment ---
     --clearenv
@@ -396,7 +422,8 @@ done
 # repo's git dir, which is outside the sandbox unless mounted.
 # ---------------------------------------------------------------------------
 WORKTREE_COMMON_DIR=""
-if GIT_DIRS=$(git -C "$REAL_PWD" rev-parse --path-format=absolute --git-dir --git-common-dir 2>/dev/null); then
+if [[ "$PWD_MODE" != empty ]] \
+    && GIT_DIRS=$(git -C "$REAL_PWD" rev-parse --path-format=absolute --git-dir --git-common-dir 2>/dev/null); then
     { read -r GIT_DIR_ABS; read -r GIT_COMMON_ABS; } <<< "$GIT_DIRS"
     if [[ "$GIT_DIR_ABS" != "$GIT_COMMON_ABS" ]]; then
         WORKTREE_COMMON_DIR=$(realpath "$GIT_COMMON_ABS")
@@ -409,8 +436,16 @@ WORKTREE_MOUNTED=false
 # ---------------------------------------------------------------------------
 while :; do
     case "${1:-}" in
-        --ephemeral-cache|--ephemeral-tmp|--ephemeral-sccache|--no-cargo-redirect)
+        --ephemeral-cache|--ephemeral-tmp|--ephemeral-sccache|--no-cargo-redirect|--pwd=*)
             shift
+            continue
+            ;;
+        --pwd)
+            if [[ $# -lt 2 ]]; then
+                echo "$PROG: --pwd requires a MODE argument" >&2
+                exit 1
+            fi
+            shift 2
             continue
             ;;
         --worktree|--worktree-rw)
@@ -498,7 +533,7 @@ fi
 
 if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
     cat >&2 <<EOF
-Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-sccache] [--no-cargo-redirect] [--mount-readonly PATH]... [--mount-rw PATH]... [--env K=V]... [--worktree|--worktree-rw] [SELECTION] [--run CMD [ARGS...]]
+Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-sccache] [--no-cargo-redirect] [--pwd rw|ro|empty] [--mount-readonly PATH]... [--mount-rw PATH]... [--env K=V]... [--worktree|--worktree-rw] [SELECTION] [--run CMD [ARGS...]]
 
   SELECTION             One of: shell, claude, pi, opencode.
                         Launches that target directly (skips the fzf picker).
@@ -523,6 +558,14 @@ Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-scca
   --no-cargo-redirect   Leave CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR unset
                         so Cargo uses its defaults (e.g. ./target).
                         These flags must come before SELECTION/--run.
+  --pwd MODE            How to mount the current directory:
+                          rw     read-write at its real path (default)
+                          ro     read-only at its real path; add writable
+                                 holes with --mount-rw (e.g. ./scratch)
+                          empty  don't mount it; start in a fresh tmpfs
+                                 /work that is discarded on exit. Implies
+                                 --ephemeral-tmp and --ephemeral-cache, and
+                                 may be run from \$HOME.
   --run CMD [ARGS...]   Run CMD inside the sandbox (non-interactive).
                         With no arguments, launches an fzf picker.
 EOF
