@@ -19,10 +19,64 @@ _$PROG() {
         '(--worktree-rw)--worktree[mount main repo git dir read-only]' \\
         '(--worktree)--worktree-rw[mount main repo git dir read-write]' \\
         '(1 *)--run[run a command inside the sandbox]:*::command:_normal' \\
+        '(- *)--gc[remove orphaned/stale project caches]' \\
         '1:selection:(shell claude pi opencode)'
 }
 compdef _$PROG $PROG
 EOF
+    exit 0
+fi
+
+CACHE_ROOT="${TMPDIR:-/tmp}/bw-cache-$(id -u)"
+
+# Also before the guard, so it can run from anywhere. Caches without a path
+# file predate tracking and are left alone.
+if [[ "${1:-}" == --gc ]]; then
+    shift
+    GC_DAYS=14
+    GC_DRY_RUN=true
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -y|--yes) GC_DRY_RUN=false; shift ;;
+            --days)
+                if [[ ! "${2:-}" =~ ^[0-9]+$ ]]; then
+                    echo "$PROG --gc: --days requires a number" >&2
+                    exit 1
+                fi
+                GC_DAYS=$2
+                shift 2
+                ;;
+            *) echo "$PROG --gc: unknown argument: $1 (usage: $PROG --gc [--days N] [-y|--yes])" >&2; exit 1 ;;
+        esac
+    done
+    [[ -d "$CACHE_ROOT" ]] || exit 0
+    for dir in "$CACHE_ROOT"/*/; do
+        dir=${dir%/}
+        [[ ! -L "$dir" && -f "$dir/path" ]] || continue
+        owner=$(<"$dir/path")
+        if [[ ! -d "$owner" ]]; then
+            reason="orphaned"
+        elif [[ -n $(find "$dir" -maxdepth 0 -mtime +"$GC_DAYS") ]]; then
+            reason="unused for >${GC_DAYS}d"
+        else
+            continue
+        fi
+        # Running sandboxes hold a shared lock on the path file.
+        exec 6<"$dir/path"
+        if ! flock -xn 6; then
+            echo "skip (in use): $owner"
+        elif $GC_DRY_RUN; then
+            echo "would remove ($reason, $(du -sh "$dir" | cut -f1)): $owner"
+            GC_PENDING=true
+        else
+            echo "removing ($reason, $(du -sh "$dir" | cut -f1)): $owner"
+            rm -rf "$dir"
+        fi
+        exec 6<&-
+    done
+    if ${GC_PENDING:-false}; then
+        echo "(dry run; pass -y to remove)"
+    fi
     exit 0
 fi
 
@@ -124,8 +178,6 @@ TMP_MOUNT_ARGS=(--tmpfs /tmp)
 CARGO_CACHE_MOUNT_ARGS=()
 SCCACHE_MOUNT_ARGS=(--tmpfs /home/sandbox/.cache/sccache)
 if { ! $EPHEMERAL_CACHE || ! $EPHEMERAL_TMP || ! $EPHEMERAL_SCCACHE; } && ! $HELP_REQUESTED; then
-    CACHE_PARENT=${TMPDIR:-/tmp}
-    CACHE_ROOT="$CACHE_PARENT/bw-cache-$REAL_UID"
     if ! mkdir -m 700 "$CACHE_ROOT" 2>/dev/null; then
         if [[ ! -d "$CACHE_ROOT" || -L "$CACHE_ROOT" || $(stat -c %u "$CACHE_ROOT") != "$REAL_UID" ]]; then
             echo "$PROG: unsafe cache directory: $CACHE_ROOT" >&2
@@ -136,6 +188,13 @@ if { ! $EPHEMERAL_CACHE || ! $EPHEMERAL_TMP || ! $EPHEMERAL_SCCACHE; } && ! $HEL
     PROJECT_HASH=$(printf '%s' "$REAL_PWD" | sha256sum)
     PROJECT_HASH=${PROJECT_HASH%% *}
     PROJECT_CACHE="$CACHE_ROOT/$PROJECT_HASH"
+    mkdir -p "$PROJECT_CACHE"
+    [[ -f "$PROJECT_CACHE/path" ]] || printf '%s\n' "$REAL_PWD" > "$PROJECT_CACHE/path"
+    # Held (via exec) for the sandbox's lifetime so --gc skips this cache. If gc
+    # removed it while we waited, the mkdirs below recreate it.
+    exec 6<"$PROJECT_CACHE/path"
+    flock -s 6
+    touch "$PROJECT_CACHE"
     mkdir -p "$PROJECT_CACHE/tmp"
     if ! $NO_CARGO_REDIRECT; then
         mkdir -p "$PROJECT_CACHE/tmp/cargo-target" "$PROJECT_CACHE/tmp/cargo-build" \
@@ -537,6 +596,11 @@ Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-scca
 
   SELECTION             One of: shell, claude, pi, opencode.
                         Launches that target directly (skips the fzf picker).
+  $PROG --gc [--days N] [-y|--yes]
+                        Remove project caches whose directory no longer
+                        exists or that are unused for N days (default 14).
+                        Only lists them unless -y is given.
+                        Caches in use by a running sandbox are skipped.
   --mount-readonly PATH Additionally bind PATH read-only at its real path
                         inside the sandbox. May be given multiple times.
                         Must come before SELECTION/--run.
