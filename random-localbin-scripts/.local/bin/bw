@@ -13,8 +13,8 @@ _$PROG() {
         '--ephemeral-sccache[keep sccache cache in tmpfs]' \\
         '--no-cargo-redirect[leave CARGO_TARGET_DIR/CARGO_BUILD_BUILD_DIR unset]' \\
         '--pwd[how to mount the project dir]:mode:(rw ro empty)' \\
-        '*--mount-readonly[bind PATH read-only]:path:_files' \\
-        '*--mount-rw[bind PATH read-write]:path:_files' \\
+        '*--mount-readonly[bind PATH[:DST] read-only]:path:_files' \\
+        '*--mount-rw[bind PATH[:DST] read-write]:path:_files' \\
         '*--env[set env var in sandbox]:K=V:' \\
         '(--worktree-rw)--worktree[mount main repo git dir read-only]' \\
         '(--worktree)--worktree-rw[mount main repo git dir read-write]' \\
@@ -552,14 +552,25 @@ while :; do
             ;;
         *) break ;;
     esac
+    # SRC:DST form, unless the whole argument is an existing path containing ':'.
+    MOUNT_DST=""
+    if [[ ! -e "$MOUNT_PATH" && "$MOUNT_PATH" == *:* ]]; then
+        MOUNT_DST=${MOUNT_PATH#*:}
+        MOUNT_PATH=${MOUNT_PATH%%:*}
+        if [[ "$MOUNT_DST" != /* ]]; then
+            echo "$PROG: $OPT: destination '$MOUNT_DST' must be an absolute path" >&2
+            exit 1
+        fi
+    fi
     if [[ ! -e "$MOUNT_PATH" ]]; then
         echo "$PROG: $OPT: $MOUNT_PATH does not exist" >&2
         exit 1
     fi
     MOUNT_REAL=$(realpath "$MOUNT_PATH")
+    MOUNT_DST=${MOUNT_DST:-$MOUNT_REAL}
     case "$OPT" in
-        *-rw) BWRAP_ARGS+=(--bind "$MOUNT_REAL" "$MOUNT_REAL") ;;
-        *)    BWRAP_ARGS+=(--ro-bind "$MOUNT_REAL" "$MOUNT_REAL") ;;
+        *-rw) BWRAP_ARGS+=(--bind "$MOUNT_REAL" "$MOUNT_DST") ;;
+        *)    BWRAP_ARGS+=(--ro-bind "$MOUNT_REAL" "$MOUNT_DST") ;;
     esac
 done
 
@@ -592,7 +603,7 @@ fi
 
 if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then
     cat >&2 <<EOF
-Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-sccache] [--no-cargo-redirect] [--pwd rw|ro|empty] [--mount-readonly PATH]... [--mount-rw PATH]... [--env K=V]... [--worktree|--worktree-rw] [SELECTION] [--run CMD [ARGS...]]
+Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-sccache] [--no-cargo-redirect] [--pwd rw|ro|empty] [--mount-readonly PATH[:DST]]... [--mount-rw PATH[:DST]]... [--env K=V]... [--worktree|--worktree-rw] [SELECTION] [--run CMD [ARGS...]]
 
   SELECTION             One of: shell, claude, pi, opencode.
                         Launches that target directly (skips the fzf picker).
@@ -601,10 +612,12 @@ Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-scca
                         exists or that are unused for N days (default 14).
                         Only lists them unless -y is given.
                         Caches in use by a running sandbox are skipped.
-  --mount-readonly PATH Additionally bind PATH read-only at its real path
-                        inside the sandbox. May be given multiple times.
+  --mount-readonly PATH[:DST]
+                        Additionally bind PATH read-only inside the sandbox,
+                        at DST (absolute) if given, else at its real path.
+                        May be given multiple times.
                         Must come before SELECTION/--run.
-  --mount-rw PATH       Like --mount-readonly, but bind PATH read-write.
+  --mount-rw PATH[:DST] Like --mount-readonly, but bind PATH read-write.
   --env K=V             Set environment variable K to V inside the sandbox
                         (overrides defaults). May be given multiple times.
                         Must come before SELECTION/--run.
