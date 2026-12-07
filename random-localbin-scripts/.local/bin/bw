@@ -567,11 +567,17 @@ while :; do
         exit 1
     fi
     MOUNT_REAL=$(realpath "$MOUNT_PATH")
-    MOUNT_DST=${MOUNT_DST:-$MOUNT_REAL}
-    case "$OPT" in
-        *-rw) BWRAP_ARGS+=(--bind "$MOUNT_REAL" "$MOUNT_DST") ;;
-        *)    BWRAP_ARGS+=(--ro-bind "$MOUNT_REAL" "$MOUNT_DST") ;;
-    esac
+    MOUNT_DSTS=("${MOUNT_DST:-$MOUNT_REAL}")
+    # Home paths are also reachable via the sandbox's own home.
+    if [[ -z "$MOUNT_DST" && "$MOUNT_REAL" == "$REAL_HOME"/* ]]; then
+        MOUNT_DSTS+=("/home/sandbox${MOUNT_REAL#"$REAL_HOME"}")
+    fi
+    for dst in "${MOUNT_DSTS[@]}"; do
+        case "$OPT" in
+            *-rw) BWRAP_ARGS+=(--bind "$MOUNT_REAL" "$dst") ;;
+            *)    BWRAP_ARGS+=(--ro-bind "$MOUNT_REAL" "$dst") ;;
+        esac
+    done
 done
 
 # `git worktree prune` ignores gc.worktreePruneExpire and deletes metadata for
@@ -614,7 +620,8 @@ Usage: $PROG [-h|--help] [--ephemeral-cache] [--ephemeral-tmp] [--ephemeral-scca
                         Caches in use by a running sandbox are skipped.
   --mount-readonly PATH[:DST]
                         Additionally bind PATH read-only inside the sandbox,
-                        at DST (absolute) if given, else at its real path.
+                        at DST (absolute) if given, else at its real path
+                        (and, if under \$HOME, also under /home/sandbox).
                         May be given multiple times.
                         Must come before SELECTION/--run.
   --mount-rw PATH[:DST] Like --mount-readonly, but bind PATH read-write.
