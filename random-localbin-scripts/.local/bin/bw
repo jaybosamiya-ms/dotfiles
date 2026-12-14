@@ -145,6 +145,29 @@ fi
 PI_BIND_ARGS=()
 if [[ -d "$REAL_HOME/.pi" ]]; then
     PI_BIND_ARGS=(--bind "$REAL_HOME/.pi" /home/sandbox/.pi)
+    # Hide other projects' sessions; bind back only this project's dirs, using
+    # pi's cwd-derived session dir naming.
+    PI_SESSIONS="$REAL_HOME/.pi/agent/sessions"
+    PI_SB_SESSIONS=/home/sandbox/.pi/agent/sessions
+    PI_BIND_ARGS+=(--tmpfs "$PI_SB_SESSIONS")
+    if ! $HELP_REQUESTED; then
+        if [[ "$PWD_MODE" == empty ]]; then
+            # Persist, but keep each empty-mode run apart from the others.
+            PI_EMPTY_DIR="$PI_SESSIONS/bw-empty/$(date +%Y%m%d-%H%M%S)-$$"
+            mkdir -p "$PI_EMPTY_DIR"
+            PI_BIND_ARGS+=(--bind "$PI_EMPTY_DIR" "$PI_SB_SESSIONS/--work--")
+        else
+            PI_SESSION_KEY="--$(sed 's#^/##; s#[/:]#-#g' <<<"$REAL_PWD")--"
+            mkdir -p "$PI_SESSIONS/$PI_SESSION_KEY"
+            # Existing subdirectory sessions too; may over-match siblings like
+            # proj-bar since pi encodes '/' as '-'.
+            for dir in "$PI_SESSIONS/$PI_SESSION_KEY" "$PI_SESSIONS/${PI_SESSION_KEY%--}-"*--/; do
+                dir=${dir%/}
+                [[ -d "$dir" ]] || continue
+                PI_BIND_ARGS+=(--bind "$dir" "$PI_SB_SESSIONS/${dir##*/}")
+            done
+        fi
+    fi
 fi
 
 # ---------------------------------------------------------------------------
