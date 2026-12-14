@@ -150,6 +150,11 @@ if [[ -d "$REAL_HOME/.pi" ]]; then
     PI_SESSIONS="$REAL_HOME/.pi/agent/sessions"
     PI_SB_SESSIONS=/home/sandbox/.pi/agent/sessions
     PI_BIND_ARGS+=(--tmpfs "$PI_SB_SESSIONS")
+    # Prevent accidental edits to extensions unless working on them directly.
+    PI_EXT=$(realpath -q "$REAL_HOME/.pi/pi-extensions" || true)
+    if [[ -d "$PI_EXT" && "$REAL_PWD/" != "$PI_EXT/"* ]]; then
+        PI_BIND_ARGS+=(--ro-bind "$PI_EXT" /home/sandbox/.pi/pi-extensions)
+    fi
     if ! $HELP_REQUESTED; then
         if [[ "$PWD_MODE" == empty ]]; then
             # Persist, but keep each empty-mode run apart from the others.
