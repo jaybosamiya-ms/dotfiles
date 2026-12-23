@@ -1,0 +1,7 @@
+#!/bin/sh
+# Usage: git review <git log args>, e.g. git review -9
+# Shows each commit (oldest first) with git show; quit the pager to advance.
+git log --reverse --format=%H "$@" | while read -r c; do
+  # less -K exits on Ctrl-C (it normally ignores it); stop the loop when that happens.
+  git -c core.pager='less -FRXK' show "$c" </dev/tty || exit
+done
